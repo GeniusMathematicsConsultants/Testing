@@ -9,12 +9,14 @@ def monte_carlo_barrier_put(
     seed=42
 ):
     """
-    Monte Carlo approximation of a continuously
-    monitored down-and-out European put under
-    geometric Brownian motion.
+    Price a continuously monitored down-and-out
+    European put under geometric Brownian motion.
+
+    Returns the estimated price and its Monte
+    Carlo standard error.
     """
 
-    if S0 <= 0 or K <= 0 or B <= 0:
+    if min(S0, K, B) <= 0:
         raise ValueError("Prices must be positive")
 
     if sigma < 0 or T < 0:
@@ -43,29 +45,49 @@ def monte_carlo_barrier_put(
     rng = np.random.default_rng(seed)
 
     dt = T / n_steps
+    variance = sigma**2 * dt
 
     drift = (r - q - 0.5 * sigma**2) * dt
-    diffusion = sigma * np.sqrt(dt)
+    diffusion = np.sqrt(variance)
 
     x0 = np.log1p((S0 - B) / B)
 
     x = np.full(n_paths, x0)
-    alive = np.ones(n_paths, dtype=bool)
+    weights = np.ones(n_paths)
 
     for _ in range(n_steps):
 
         z = rng.standard_normal(n_paths)
 
-        x += drift + diffusion * z
+        x_next = x + drift + diffusion * z
 
-        alive &= x > 0.0
+        valid = (x > 0.0) & (x_next > 0.0)
+
+        a = (
+            2.0
+            * np.maximum(x, 0.0)
+            * np.maximum(x_next, 0.0)
+            / variance
+        )
+
+        survival = np.where(
+            valid,
+            -np.expm1(-a),
+            0.0
+        )
+
+        weights *= survival
+
+        x = x_next
 
     ST = B * np.exp(x)
 
     payoff = np.maximum(K - ST, 0.0)
 
     discounted_payoff = (
-        np.exp(-r * T) * payoff * alive
+        np.exp(-r * T)
+        * weights
+        * payoff
     )
 
     price = np.mean(discounted_payoff)
@@ -97,11 +119,11 @@ if __name__ == "__main__":
         n_paths, n_steps, seed
     )
 
-    print(f"Option price: {price:.8f}")
-    print(f"Standard error: {se:.8f}")
+    print(f"Option price: {price:.12g}")
+    print(f"Standard error: {se:.12g}")
 
     print(
         f"95% confidence interval: "
-        f"[{price - 1.96 * se:.8f}, "
-        f"{price + 1.96 * se:.8f}]"
+        f"[{price - 1.96 * se:.12g}, "
+        f"{price + 1.96 * se:.12g}]"
     )
