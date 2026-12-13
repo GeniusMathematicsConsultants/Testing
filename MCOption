@@ -1,0 +1,88 @@
+import numpy as np
+
+
+def monte_carlo_barrier_put(
+    S0, K, B, r, q, sigma, T,
+    n_paths=200_000,
+    n_steps=100,
+    seed=42
+):
+    rng = np.random.default_rng(seed)
+
+    if S0 <= B:
+        return 0.0, 0.0
+
+    dt = T / n_steps
+    drift = (r - q - 0.5 * sigma**2) * dt
+    diffusion = sigma * np.sqrt(dt)
+
+    S = np.full(n_paths, S0, dtype=float)
+    alive = np.ones(n_paths, dtype=bool)
+
+    for _ in range(n_steps):
+
+        Z = rng.standard_normal(n_paths)
+
+        S_next = S * np.exp(drift + diffusion * Z)
+
+        # Check whether either endpoint breaches the barrier
+        alive &= S_next > B
+
+        # Brownian bridge correction
+        idx = np.where(alive)[0]
+
+        if len(idx) > 0:
+
+            x = (S[idx] - B) / B
+            y = (S_next[idx] - B) / B
+
+            p_hit = np.exp(
+                -2.0 * x * y / (sigma**2 * dt)
+            )
+
+            U = rng.random(len(idx))
+
+            alive[idx[U < p_hit]] = False
+
+        S = S_next
+
+    payoff = np.maximum(K - S, 0.0) * alive
+
+    discounted_payoff = np.exp(-r * T) * payoff
+
+    price = np.mean(discounted_payoff)
+
+    standard_error = (
+        np.std(discounted_payoff, ddof=1)
+        / np.sqrt(n_paths)
+    )
+
+    return price, standard_error
+
+
+# Model parameters
+S0 = 100.0
+K = 110.0
+B = 75.0
+r = 0.03
+q = 0.01
+sigma = 0.35
+T = 2.0
+
+n_paths = 200_000
+n_steps = 100
+seed = 42
+
+
+price, se = monte_carlo_barrier_put(
+    S0, K, B, r, q, sigma, T,
+    n_paths, n_steps, seed
+)
+
+print(f"Option price: {price:.6f}")
+print(f"Standard error: {se:.6f}")
+print(
+    f"95% confidence interval: "
+    f"[{price - 1.96 * se:.6f}, "
+    f"{price + 1.96 * se:.6f}]"
+)
