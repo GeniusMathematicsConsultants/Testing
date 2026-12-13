@@ -6,21 +6,32 @@ def monte_carlo_barrier_put(
     S0, K, B, r, q, sigma, T,
     n_paths=200_000,
     n_steps=100,
-    seed=42
+    seed=42,
+    kappa=2.0,
+    theta=0.04,
+    xi=0.30,
+    rho=-0.70
 ):
     """
-    Price a continuously monitored down-and-out
-    European put under geometric Brownian motion.
+    Monte Carlo approximation of a continuously
+    monitored down-and-out European put under
+    the Heston stochastic volatility model.
 
-    Returns the estimated price and its Monte
-    Carlo standard error.
+    sigma: initial volatility
+    kappa: variance mean-reversion speed
+    theta: long-run variance
+    xi: volatility of variance
+    rho: spot-variance correlation
     """
 
     if min(S0, K, B) <= 0:
         raise ValueError("Prices must be positive")
 
-    if sigma < 0 or T < 0:
-        raise ValueError("Invalid volatility or maturity")
+    if min(sigma, T, kappa, theta, xi) < 0:
+        raise ValueError("Invalid model parameters")
+
+    if abs(rho) > 1:
+        raise ValueError("Invalid correlation")
 
     if n_paths < 2 or n_steps < 1:
         raise ValueError("Invalid simulation resolution")
@@ -31,54 +42,71 @@ def monte_carlo_barrier_put(
     if T == 0:
         return max(K - S0, 0.0), 0.0
 
-    if sigma == 0:
-        ST = S0 * np.exp((r - q) * T)
-
-        if min(S0, ST) <= B:
-            return 0.0, 0.0
-
-        return (
-            np.exp(-r * T) * max(K - ST, 0.0),
-            0.0
-        )
-
     rng = np.random.default_rng(seed)
 
     dt = T / n_steps
-    variance = sigma**2 * dt
-
-    drift = (r - q - 0.5 * sigma**2) * dt
-    diffusion = np.sqrt(variance)
 
     x0 = np.log1p((S0 - B) / B)
 
     x = np.full(n_paths, x0)
+    v = np.full(n_paths, sigma**2)
+
     weights = np.ones(n_paths)
+
+    rho_perp = np.sqrt(1.0 - rho**2)
 
     for _ in range(n_steps):
 
-        z = rng.standard_normal(n_paths)
+        z1 = rng.standard_normal(n_paths)
+        z2 = rng.standard_normal(n_paths)
 
-        x_next = x + drift + diffusion * z
+        zv = rho * z1 + rho_perp * z2
+
+        v_positive = np.maximum(v, 0.0)
+
+        integrated_variance = v_positive * dt
+
+        diffusion = np.sqrt(integrated_variance)
+
+        x_next = (
+            x
+            + (r - q - 0.5 * v_positive) * dt
+            + diffusion * z1
+        )
+
+        v_next = (
+            v
+            + kappa * (theta - v_positive) * dt
+            + xi * diffusion * zv
+        )
 
         valid = (x > 0.0) & (x_next > 0.0)
 
-        a = (
-            2.0
-            * np.maximum(x, 0.0)
-            * np.maximum(x_next, 0.0)
-            / variance
+        survival = np.zeros(n_paths)
+
+        deterministic = (
+            valid & (integrated_variance == 0.0)
         )
 
-        survival = np.where(
-            valid,
-            -np.expm1(-a),
-            0.0
+        survival[deterministic] = 1.0
+
+        stochastic = (
+            valid & (integrated_variance > 0.0)
         )
+
+        a = (
+            2.0
+            * x[stochastic]
+            * x_next[stochastic]
+            / integrated_variance[stochastic]
+        )
+
+        survival[stochastic] = -np.expm1(-a)
 
         weights *= survival
 
         x = x_next
+        v = v_next
 
     ST = B * np.exp(x)
 
@@ -103,12 +131,17 @@ def monte_carlo_barrier_put(
 if __name__ == "__main__":
 
     S0 = 100.0
-    K = 110.0
-    B = 75.0
+    K = 100.0
+    B = 1.0
     r = 0.03
     q = 0.01
-    sigma = 0.30
-    T = 1.0
+    sigma = 0.20
+    T = 2.0
+
+    kappa = 2.0
+    theta = 0.04
+    xi = 0.30
+    rho = -0.70
 
     n_paths = 200_000
     n_steps = 100
@@ -116,14 +149,15 @@ if __name__ == "__main__":
 
     price, se = monte_carlo_barrier_put(
         S0, K, B, r, q, sigma, T,
-        n_paths, n_steps, seed
+        n_paths, n_steps, seed,
+        kappa, theta, xi, rho
     )
 
-    print(f"Option price: {price:.12g}")
-    print(f"Standard error: {se:.12g}")
+    print(f"Option price: {price:.8f}")
+    print(f"Standard error: {se:.8f}")
 
     print(
         f"95% confidence interval: "
-        f"[{price - 1.96 * se:.12g}, "
-        f"{price + 1.96 * se:.12g}]"
+        f"[{price - 1.96 * se:.8f}, "
+        f"{price + 1.96 * se:.8f}]"
     )
