@@ -5,96 +5,74 @@ import numpy as np
 def monte_carlo_barrier_put(
     S0, K, B, r, q, sigma, T,
     n_paths=200_000,
-    n_steps=12,
+    n_steps=100,
     seed=42
 ):
+    """
+    Monte Carlo approximation of a continuously
+    monitored down-and-out European put under
+    geometric Brownian motion.
+    """
+
+    if S0 <= 0 or K <= 0 or B <= 0:
+        raise ValueError("Prices must be positive")
+
+    if sigma < 0 or T < 0:
+        raise ValueError("Invalid volatility or maturity")
+
+    if n_paths < 2 or n_steps < 1:
+        raise ValueError("Invalid simulation resolution")
+
     if S0 <= B or K <= B:
         return 0.0, 0.0
 
-    if n_paths < 4 or n_paths % 2 != 0:
-        raise ValueError(
-            "n_paths must be an even integer >= 4"
+    if T == 0:
+        return max(K - S0, 0.0), 0.0
+
+    if sigma == 0:
+        ST = S0 * np.exp((r - q) * T)
+
+        if min(S0, ST) <= B:
+            return 0.0, 0.0
+
+        return (
+            np.exp(-r * T) * max(K - ST, 0.0),
+            0.0
         )
 
     rng = np.random.default_rng(seed)
 
-    n_pairs = n_paths // 2
-
     dt = T / n_steps
-    variance = sigma**2 * dt
 
     drift = (r - q - 0.5 * sigma**2) * dt
-    diffusion = np.sqrt(variance)
+    diffusion = sigma * np.sqrt(dt)
 
     x0 = np.log1p((S0 - B) / B)
 
-    x_plus = np.full(n_pairs, x0)
-    x_minus = np.full(n_pairs, x0)
-
-    weights = np.ones(n_pairs)
-
-    def bridge_survival(x, y):
-        valid = (x > 0.0) & (y > 0.0)
-
-        a = (
-            2.0
-            * np.maximum(x, 0.0)
-            * np.maximum(y, 0.0)
-            / variance
-        )
-
-        return np.where(
-            valid,
-            -np.expm1(-a),
-            0.0
-        )
+    x = np.full(n_paths, x0)
+    alive = np.ones(n_paths, dtype=bool)
 
     for _ in range(n_steps):
 
-        z = rng.standard_normal(n_pairs)
+        z = rng.standard_normal(n_paths)
 
-        x_plus_next = (
-            x_plus + drift + diffusion * z
-        )
+        x += drift + diffusion * z
 
-        x_minus_next = (
-            x_minus + drift - diffusion * z
-        )
+        alive &= x > 0.0
 
-        p_plus = bridge_survival(
-            x_plus, x_plus_next
-        )
+    ST = B * np.exp(x)
 
-        p_minus = bridge_survival(
-            x_minus, x_minus_next
-        )
-
-        weights *= 0.5 * (p_plus + p_minus)
-
-        x_plus = x_plus_next
-        x_minus = x_minus_next
-
-    S_plus = B * np.exp(x_plus)
-    S_minus = B * np.exp(x_minus)
-
-    payoff_plus = np.maximum(K - S_plus, 0.0)
-    payoff_minus = np.maximum(K - S_minus, 0.0)
-
-    paired_payoff = (
-        0.5 * (payoff_plus + payoff_minus)
-    )
+    payoff = np.maximum(K - ST, 0.0)
 
     discounted_payoff = (
-        np.exp(-r * T)
-        * weights
-        * paired_payoff
+        np.exp(-r * T) * payoff * alive
     )
 
     price = np.mean(discounted_payoff)
 
     standard_error = (
         np.std(discounted_payoff, ddof=1)
-        / np.sqrt(n_pairs)
+        / np.sqrt(n_paths)
     )
 
     return price, standard_error
@@ -111,7 +89,7 @@ if __name__ == "__main__":
     T = 1.0
 
     n_paths = 200_000
-    n_steps = 12
+    n_steps = 100
     seed = 42
 
     price, se = monte_carlo_barrier_put(
