@@ -1,3 +1,4 @@
+
 import numpy as np
 
 
@@ -16,39 +17,47 @@ def monte_carlo_barrier_put(
     drift = (r - q - 0.5 * sigma**2) * dt
     diffusion = sigma * np.sqrt(dt)
 
-    S = np.full(n_paths, S0, dtype=float)
-    alive = np.ones(n_paths, dtype=bool)
+    log_S = np.full(n_paths, np.log(S0))
+    log_B = np.log(B)
+
+    weights = np.ones(n_paths)
 
     for _ in range(n_steps):
 
         Z = rng.standard_normal(n_paths)
 
-        S_next = S * np.exp(drift + diffusion * Z)
+        log_S_next = log_S + drift + diffusion * Z
 
-        # Check whether either endpoint breaches the barrier
-        alive &= S_next > B
+        alive = (
+            (log_S > log_B)
+            & (log_S_next > log_B)
+            & (weights > 0.0)
+        )
 
-        # Brownian bridge correction
-        idx = np.where(alive)[0]
+        weights[~alive] = 0.0
 
-        if len(idx) > 0:
+        idx = np.flatnonzero(alive)
 
-            x = (S[idx] - B) / B
-            y = (S_next[idx] - B) / B
+        if idx.size:
 
-            p_hit = np.exp(
-                -2.0 * x * y / (sigma**2 * dt)
-            )
+            x = log_S[idx] - log_B
+            y = log_S_next[idx] - log_B
 
-            U = rng.random(len(idx))
+            a = 2.0 * x * y / (sigma**2 * dt)
 
-            alive[idx[U < p_hit]] = False
+            survival = 1.0 - np.exp(-a)
 
-        S = S_next
+            weights[idx] *= survival
 
-    payoff = np.maximum(K - S, 0.0) * alive
+        log_S = log_S_next
 
-    discounted_payoff = np.exp(-r * T) * payoff
+    S = np.exp(log_S)
+
+    payoff = np.maximum(K - S, 0.0)
+
+    discounted_payoff = (
+        np.exp(-r * T) * payoff * weights
+    )
 
     price = np.mean(discounted_payoff)
 
@@ -60,7 +69,6 @@ def monte_carlo_barrier_put(
     return price, standard_error
 
 
-# Model parameters
 S0 = 100.0
 K = 110.0
 B = 75.0
@@ -69,20 +77,9 @@ q = 0.01
 sigma = 0.35
 T = 2.0
 
-n_paths = 200_000
-n_steps = 100
-seed = 42
-
-
 price, se = monte_carlo_barrier_put(
-    S0, K, B, r, q, sigma, T,
-    n_paths, n_steps, seed
+    S0, K, B, r, q, sigma, T
 )
 
-print(f"Option price: {price:.6f}")
-print(f"Standard error: {se:.6f}")
-print(
-    f"95% confidence interval: "
-    f"[{price - 1.96 * se:.6f}, "
-    f"{price + 1.96 * se:.6f}]"
-)
+print(f"Option price: {price:.12g}")
+print(f"Standard error: {se:.12g}")
