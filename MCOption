@@ -5,81 +5,125 @@ import numpy as np
 def monte_carlo_barrier_put(
     S0, K, B, r, q, sigma, T,
     n_paths=200_000,
-    n_steps=100,
+    n_steps=12,
     seed=42
 ):
-    rng = np.random.default_rng(seed)
-
-    if S0 <= B:
+    if S0 <= B or K <= B:
         return 0.0, 0.0
 
+    if n_paths < 4 or n_paths % 2 != 0:
+        raise ValueError(
+            "n_paths must be an even integer >= 4"
+        )
+
+    rng = np.random.default_rng(seed)
+
+    n_pairs = n_paths // 2
+
     dt = T / n_steps
+    variance = sigma**2 * dt
+
     drift = (r - q - 0.5 * sigma**2) * dt
-    diffusion = sigma * np.sqrt(dt)
+    diffusion = np.sqrt(variance)
 
-    log_S = np.full(n_paths, np.log(S0))
-    log_B = np.log(B)
+    x0 = np.log1p((S0 - B) / B)
 
-    weights = np.ones(n_paths)
+    x_plus = np.full(n_pairs, x0)
+    x_minus = np.full(n_pairs, x0)
+
+    weights = np.ones(n_pairs)
+
+    def bridge_survival(x, y):
+        valid = (x > 0.0) & (y > 0.0)
+
+        a = (
+            2.0
+            * np.maximum(x, 0.0)
+            * np.maximum(y, 0.0)
+            / variance
+        )
+
+        return np.where(
+            valid,
+            -np.expm1(-a),
+            0.0
+        )
 
     for _ in range(n_steps):
 
-        Z = rng.standard_normal(n_paths)
+        z = rng.standard_normal(n_pairs)
 
-        log_S_next = log_S + drift + diffusion * Z
-
-        alive = (
-            (log_S > log_B)
-            & (log_S_next > log_B)
-            & (weights > 0.0)
+        x_plus_next = (
+            x_plus + drift + diffusion * z
         )
 
-        weights[~alive] = 0.0
+        x_minus_next = (
+            x_minus + drift - diffusion * z
+        )
 
-        idx = np.flatnonzero(alive)
+        p_plus = bridge_survival(
+            x_plus, x_plus_next
+        )
 
-        if idx.size:
+        p_minus = bridge_survival(
+            x_minus, x_minus_next
+        )
 
-            x = log_S[idx] - log_B
-            y = log_S_next[idx] - log_B
+        weights *= 0.5 * (p_plus + p_minus)
 
-            a = 2.0 * x * y / (sigma**2 * dt)
+        x_plus = x_plus_next
+        x_minus = x_minus_next
 
-            survival = 1.0 - np.exp(-a)
+    S_plus = B * np.exp(x_plus)
+    S_minus = B * np.exp(x_minus)
 
-            weights[idx] *= survival
+    payoff_plus = np.maximum(K - S_plus, 0.0)
+    payoff_minus = np.maximum(K - S_minus, 0.0)
 
-        log_S = log_S_next
-
-    S = np.exp(log_S)
-
-    payoff = np.maximum(K - S, 0.0)
+    paired_payoff = (
+        0.5 * (payoff_plus + payoff_minus)
+    )
 
     discounted_payoff = (
-        np.exp(-r * T) * payoff * weights
+        np.exp(-r * T)
+        * weights
+        * paired_payoff
     )
 
     price = np.mean(discounted_payoff)
 
     standard_error = (
         np.std(discounted_payoff, ddof=1)
-        / np.sqrt(n_paths)
+        / np.sqrt(n_pairs)
     )
 
     return price, standard_error
 
 
-S0 = 100.0
-K = 110.0
-B = 75.0
-r = 0.03
-q = 0.01
-sigma = 0.35
-T = 2.0
+if __name__ == "__main__":
 
-price, se = monte_carlo_barrier_put(
-    S0, K, B, r, q, sigma, T
-)
+    S0 = 100.0
+    K = 110.0
+    B = 75.0
+    r = 0.03
+    q = 0.01
+    sigma = 0.30
+    T = 1.0
 
-print(f"Option price: {price:.12g}")
-print(f"Standard error: {se:.12g}")
+    n_paths = 200_000
+    n_steps = 12
+    seed = 42
+
+    price, se = monte_carlo_barrier_put(
+        S0, K, B, r, q, sigma, T,
+        n_paths, n_steps, seed
+    )
+
+    print(f"Option price: {price:.8f}")
+    print(f"Standard error: {se:.8f}")
+
+    print(
+        f"95% confidence interval: "
+        f"[{price - 1.96 * se:.8f}, "
+        f"{price + 1.96 * se:.8f}]"
+    )
